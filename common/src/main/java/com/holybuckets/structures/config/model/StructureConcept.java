@@ -20,17 +20,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Class: StructureConcept
- * Description: Represents a single structure concept configuration entry.
+ * Represents a single structure concept configuration entry.
  * A concept defines a progression of Minecraft structures that can evolve
  * through stages over time (e.g. a witch hut → village → pillager outpost).
  *
  * sourceStructureId identifies which vanilla/modded structure triggers this
  * concept during worldgen (e.g. "minecraft:village_plains"). When that
- * structure is intercepted in tryGenerateStructure, the chunk is flagged
- * as belonging to this concept.
+ * structure is captured during worldgen, we track it and upgrade it over time
  *
- * Stages are indexed from 1 (canvas0 has no structures; canvas1 holds stage 1, etc.).
+ * Stages are indexed from 1 (0th structure is the original spawned structure)
  */
 public class StructureConcept {
 

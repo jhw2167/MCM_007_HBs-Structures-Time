@@ -180,7 +180,7 @@ public class StructureConceptManager {
     }
     /** Returns true if the structure at this chunk position is managed and should be hidden from vanilla.
     * //blacklisted
-    *   */
+    **/
     public boolean isStructureValidForStage(ChunkPos chunkPos, Structure structure) {
         ManagedStructureConceptChunk chunk = managedChunks.get(chunkPos);
         if(chunk == null) {

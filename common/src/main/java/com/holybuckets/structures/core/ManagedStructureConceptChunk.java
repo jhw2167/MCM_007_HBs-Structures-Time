@@ -101,6 +101,7 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
     private Set<ChunkPos> chunksCompletedUpgrade; //ChunkPos that successfully regenerated structure
 
     private List<BlockPos> lootPositions; //to be used for copying loot contents
+    private List<BlockPos> liquidPositions;
     private List<Entity> entities; //to be used for copying mobs
 
     private final Set<UUID> spawnedEntityIds = new HashSet<>(); //UUIDs of entities spawned with the current structure
@@ -128,6 +129,7 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
 
         this.structureBoxes = new HashMap<>();
         this.lootPositions = new ArrayList<>();
+        this.liquidPositions = new ArrayList<>();
         this.entities = new ArrayList<>();
 
         this.upgradeRejectedStatus = -1;
@@ -453,24 +455,29 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
         }
         ChunkPos minPos = new ChunkPos(SectionPos.blockToSectionCoord(box.minX()), SectionPos.blockToSectionCoord(box.minZ()));
         ChunkPos maxPos = new ChunkPos(SectionPos.blockToSectionCoord(box.maxX()), SectionPos.blockToSectionCoord(box.maxZ()));
+        previousBoxBeforeUpgrade = previousbox;
         previousbox = currentBox;
         currentBox = box;
 
         ChunkPos.rangeClosed(minPos, maxPos).forEach(newStructureArea::add);
-        affectedUpgradeChunks.addAll(oldStructureArea);
-        affectedUpgradeChunks.addAll(newStructureArea);
+        Set<ChunkPos> upgradeChunks = new LinkedHashSet<>(affectedUpgradeChunks);
+        upgradeChunks.addAll(oldStructureArea);
+        upgradeChunks.addAll(newStructureArea);
+        affectedUpgradeChunks.clear();
+        affectedUpgradeChunks.addAll(upgradeChunks);
 
         chunksCompletedRefresh.clear();
         chunksCompletedUpgrade.clear();
         //this.stage = newStage; - do this after upgrade completes
         this.pendingStage = newStage;
         this.pendingUpgrade = true;
+        this.upgradeFailureCount = 0;
         this.upgradeRejectedStatus = -1;
     }
 
 
     //here
-    enum UpgradePhase {TERRAIN, DECORATE, COPY, COPY_LOOT, COPY_MOBS, DONE, RESET}
+    enum UpgradePhase {TERRAIN, DECORATE, COPY, COPY_LIQUIDS, COPY_LOOT, COPY_MOBS, DONE, RESET}
 
     private UpgradePhase phase = UpgradePhase.TERRAIN;
     private int chunkIndex = 0;
@@ -489,46 +496,47 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
                     chunkIndex = 0;
                     break;
                 }
-                int processed = 0;
-                while (processed < CHUNKS_PER_TICK && chunkIndex < affectedUpgradeChunks.size()) {
-                    ChunkPos cp = affectedUpgradeChunks.get(chunkIndex);
-                    if (!regenerateTerrain(cp)) break; // retry next tick
-                    chunkIndex++;
-                    processed++;
+                try {
+                    int processed = 0;
+                    while (processed < CHUNKS_PER_TICK && chunkIndex < affectedUpgradeChunks.size()) {
+                        ChunkPos cp = affectedUpgradeChunks.get(chunkIndex);
+                        if (!regenerateTerrain(cp)) break;
+                        chunkIndex++;
+                        processed++;
+                    }
+                } catch (Exception e) {
+                    handleUpgradeFailure(UpgradePhase.TERRAIN, e);
                 }
                 break;
 
             case DECORATE:
-                // One batch call — only touches proto chunks in RAM
-                var starts = new HashMap();
-                if(structureStarts.get(currentStructure) != null) {
-                    starts.put(currentStructure, structureStarts.get(currentStructure));
-                }
                 try {
-                    boolean success = ChunkRegenerator.applyDecorationBatch(level, affectedUpgradeChunks,
-                 starts, currentBox);
-                    if (success) {
+                    if (ChunkRegenerator.applyDecorationBatch(level, affectedUpgradeChunks, getUpgradeStarts())) {
                         phase = UpgradePhase.COPY;
                         chunkIndex = 0;
                     }
                 } catch (Exception e) {
-                    String msg = String.format("Decoration failed for structure upgrade in chunk %s at stage %s. Will retry next tick. Error: %s",
-                        id, stage, e.getMessage());
-                    LoggerProject.logWarning("012013", msg);
-                    phase = UpgradePhase.RESET;
+                    handleUpgradeFailure(UpgradePhase.DECORATE, e);
                 }
-                // else retry next tick (chunks not loaded)
                 break;
 
             case COPY:
                 if (chunkIndex >= affectedUpgradeChunks.size()) {
-                    phase = UpgradePhase.COPY_LOOT;
+                    phase = UpgradePhase.COPY_LIQUIDS;
                     break;
                 }
                 ChunkPos copyPos = affectedUpgradeChunks.get(chunkIndex);
                 BoundingBox area = getAreaForChunk(copyPos); // full chunk or structure box
-                ChunkRegenerator.copyChunk(level, copyPos, area, lootPositions);
+                ChunkRegenerator.copyChunk(level, copyPos, area, lootPositions, liquidPositions);
                 chunkIndex++;
+                break;
+
+            case COPY_LIQUIDS:
+                for(BlockPos pos : liquidPositions) {
+                    ChunkRegenerator.copyLiquid(level, pos);
+                }
+                liquidPositions.clear();
+                phase = UpgradePhase.COPY_LOOT;
                 break;
 
             case COPY_LOOT:
@@ -598,6 +606,7 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
             case RESET:
                 ChunkRegenerator.clearCache(new HashSet<>(affectedUpgradeChunks));
                 lootPositions.clear();
+                liquidPositions.clear();
                 entities.clear();
                 upgradeRejectedStatus = -1;
                 phase = UpgradePhase.TERRAIN;
@@ -608,9 +617,11 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
             case DONE:
                 ChunkRegenerator.clearCache(new HashSet<>(affectedUpgradeChunks));
                 lootPositions.clear();
+                liquidPositions.clear();
                 entities.clear();
                 pendingUpgrade = false;
                 upgradeRejectedStatus = -1;
+                upgradeFailureCount = 0;
                 phase = UpgradePhase.TERRAIN;
                 chunkIndex = 0;
                 this.stage = pendingStage;
@@ -652,20 +663,55 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
         if (!util.isChunkFullyLoaded(pos)) return false;
 
         ProtoChunk proto = ChunkRegenerator.createProtoChunk(level, pos);
+        return ChunkRegenerator.resetTerrain(proto, level, getUpgradeStarts());
+    }
 
+    private Map<Structure, StructureStart> getUpgradeStarts() {
+        Map<Structure, StructureStart> starts = new HashMap<>();
+        if (currentStructure == null) return starts;
+        StructureStart start = structureStarts.get(currentStructure);
+        if (start != null) starts.put(currentStructure, start);
+        return starts;
+    }
 
-        List<String> localChunks = HBUtil.ChunkUtil.getLocalChunkIds(pos, 5);
-        boolean allLoaded = localChunks.stream().allMatch(id -> {
-            return util.getManagedChunk(id).getCachedLevelChunk() != null;
-        });
-        if (!allLoaded) return false;
-        List<ChunkAccess> chunks = localChunks.stream()
-            .map(id -> util.getManagedChunk(id).getCachedLevelChunk())
-            .collect(Collectors.toList());
+    private static final int MAX_UPGRADE_ATTEMPTS = 3;
+    private int upgradeFailureCount = 0;
+    private BoundingBox previousBoxBeforeUpgrade;
 
-        boolean res = ChunkRegenerator.resetTerrain(proto, level, pos, chunks);
+    private void handleUpgradeFailure(UpgradePhase failedPhase, Exception e) {
+        upgradeFailureCount++;
+        LoggerProject.logError("010020", String.format(
+            "Structure upgrade failed during %s for chunk %s to stage %d, attempt %d of %d: %s",
+            failedPhase, id, pendingStage, upgradeFailureCount, MAX_UPGRADE_ATTEMPTS, rootMessage(e)));
 
-        return res;
+        if (upgradeFailureCount < MAX_UPGRADE_ATTEMPTS) {
+            phase = UpgradePhase.RESET;
+            return;
+        }
+
+        LoggerProject.LOGGER.error("Structure upgrade for chunk " + id + " stopped after " + MAX_UPGRADE_ATTEMPTS
+            + " failed attempts. Run resumeUpgrades for this chunk to try again.", e);
+        abortStructureUpgrade();
+    }
+
+    private void abortStructureUpgrade() {
+        ChunkRegenerator.clearCache(new HashSet<>(affectedUpgradeChunks));
+        lootPositions.clear();
+        liquidPositions.clear();
+        entities.clear();
+        currentBox = previousbox;
+        previousbox = previousBoxBeforeUpgrade;
+        pendingUpgrade = false;
+        phase = UpgradePhase.TERRAIN;
+        chunkIndex = 0;
+        upgradeFailureCount = 0;
+        upgradeRejectedStatus = 6;
+    }
+
+    private static String rootMessage(Throwable e) {
+        Throwable root = e;
+        while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+        return root.getClass().getSimpleName() + ": " + root.getMessage();
     }
 
     public void pauseUpgrades(boolean pause) {
@@ -782,6 +828,10 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
                 upgradeRejectedStatus = 5;
                 msg = baseMessage + " chunk is not fully loaded.";
                 throw new StructureUpgradeRejectionException(msg);
+            case 6:
+                upgradeRejectedStatus = 6;
+                msg = baseMessage + " terrain regeneration failed repeatedly, see the server log. Run resumeUpgrades for this chunk to retry.";
+                throw new StructureUpgradeRejectionException(msg);
             default:
                 upgradeRejectedStatus = 0;
                 msg = baseMessage + " no structure data found.";
@@ -884,7 +934,9 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
      * Keep track of the number of times a player was woken up in bounds of this structure
      */
     public void onPlayersWakeUpEvent() {
-        var list = HBUtil.PlayerUtil.getAllPlayersInChunkRange(getChunk(), 3);
+        ChunkAccess cp = getChunk();
+        if(cp == null) return;
+        var list = HBUtil.PlayerUtil.getAllPlayersInChunkRange(cp, 3);
         if(!list.isEmpty()) countTotalWakeups++;
     }
 

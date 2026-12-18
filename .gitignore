@@ -5,8 +5,6 @@ out1.txt
 **/build/*
 **/run/*
 **/runs/*
-claudeProjFiles/*
-CLAUDE.md
 .template-spec.md
 *.mp4
 .idea/*/
@@ -54,6 +52,7 @@ hs_err_pid*
 .idea/dictionaries
 .idea/vcs.xml
 .idea/jsLibraryMappings.xml
+.idea/runConfigurations/*
 
 # Sensitive or high-churn files:
 .idea/dataSources.ids

@@ -16,12 +16,9 @@ public class StructuresTimeConfig {
     @Comment("The file path to your structure concepts configuration. This file determines the origin structure and order for each structure in your progression chain")
     public String structureProgressConfig = "config/HBStructuresConceptConfig.json";
 
-    @Comment("The file path to your general Structures Over Time Config. This file blacklists structures from spawning naturally and allows you to control the stage progression")
-    public String structureGeneralConfig = "config/HBStructuresGeneralConfig.json";
-
     @Comment("Prevent certain structures from spawning normally in the world, they will only spawn via structure upgrades. You should not blacklist the ORIGIN STRUCTURES for your structure concepts")
     @NestedType(String.class)
-    List<String> naturalStructureSpawnsBlacklist = List.of(
+    public List<String> naturalStructureSpawnsBlacklist = List.of(
         "minecraft:igloo",
         "nova_structures:tavern_oak",
         "towns_and_towers:village_meadow"

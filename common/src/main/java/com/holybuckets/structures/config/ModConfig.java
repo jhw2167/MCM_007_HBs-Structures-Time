@@ -23,8 +23,8 @@ import java.io.File;
 import java.util.*;
 
 /**
- * Class: HBStructuresModConfig
- * Description: Singleton configuration for the HBs Structures Over Time mod.
+ * ModConfig
+ *  Singleton configuration for the HBs Structures Over Time mod.
  *
  * On server start, loads the JSON config and resolves all structureId strings
  * to ResourceLocation references via the server's structure registry. Any
@@ -36,7 +36,7 @@ public class ModConfig {
     private static ModConfig INSTANCE;
     private StructureConceptJsonConfig structureConceptConfig;
     private Set<ResourceLocation> structureBlacklist;
-    private Map<ResourceLocation, StructureConcept> activeStructureConcepts;
+    private final Map<ResourceLocation, StructureConcept> activeStructureConcepts;
     private Registry<Structure> registry;
 
     public static ModConfig getInstance() {
