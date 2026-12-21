@@ -109,6 +109,7 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
 
     private int countTotalWakeups;
     private int upgradeRejectedStatus;
+    private boolean foundationSynced;
     private int localEntityKillCount; //kills of the configured upgrade entity within this chunk's area
 
     /** Constructors **/
@@ -153,7 +154,16 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
     public void onServerTick(ServerTickEvent event) {
         if(chunk==null) this.chunk = getChunk();
         if(!ManagedChunkUtility.isChunkLoaded(level, id)) return;
+        if(!foundationSynced && level.getGameTime() % FOUNDATION_SYNC_INTERVAL == 0) syncStageToFoundation();
         handleStructureUpgradeOnTick();
+    }
+
+    private static final int FOUNDATION_SYNC_INTERVAL = 20;
+
+    private void syncStageToFoundation() {
+        if (structureConcept == null || structureBoxes == null || structureBoxes.isEmpty()) return;
+        foundationSynced = StructureManager.structureUpgraded(level, structureBoxes.values(),
+            structureConcept.getStructureConceptId(), stage);
     }
 
 
@@ -230,6 +240,7 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
         if (this.id.equals(DEFAULT_ID)) return;
         chunk = (LevelChunk) event.getChunk();
         level = (ServerLevel) event.getLevel();
+        foundationSynced = false;
     }
 
     @Override
@@ -496,6 +507,7 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
                     chunkIndex = 0;
                     break;
                 }
+                if (chunkIndex == 0 && !isUpgradeAreaLoaded()) break;
                 try {
                     int processed = 0;
                     while (processed < CHUNKS_PER_TICK && chunkIndex < affectedUpgradeChunks.size()) {
@@ -625,6 +637,7 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
                 phase = UpgradePhase.TERRAIN;
                 chunkIndex = 0;
                 this.stage = pendingStage;
+                this.foundationSynced = false;
                 this.localEntityKillCount = 0; //reset kill tally for the new stage's trigger
                 currentStructureStart = structureStarts.get(currentStructure);
                 if(currentStructure != null && currentStructureStart != null) {
@@ -657,11 +670,18 @@ public class ManagedStructureConceptChunk implements IMangedChunkData {
 
     private static final int TERN_RANGE_ADJ_BLOCKS = 16; //expand rang by 16 on each side when apply decoration, to fill in trees and such
 
-    private boolean regenerateTerrain(ChunkPos pos) {
+    private static final int UPGRADE_LOADED_RADIUS = 8;
+
+    private boolean isUpgradeAreaLoaded() {
         ManagedChunkUtility util = ManagedChunkUtility.getInstance(level);
         if (util == null) return false;
-        if (!util.isChunkFullyLoaded(pos)) return false;
+        for (ChunkPos cp : ChunkUtil.getLocalChunkPos(pos, UPGRADE_LOADED_RADIUS)) {
+            if (!util.isChunkFullyLoaded(cp)) return false;
+        }
+        return true;
+    }
 
+    private boolean regenerateTerrain(ChunkPos pos) {
         ProtoChunk proto = ChunkRegenerator.createProtoChunk(level, pos);
         return ChunkRegenerator.resetTerrain(proto, level, getUpgradeStarts());
     }

@@ -286,8 +286,6 @@ public class StructureConceptManager {
         {
             conceptStages.put(concept, pendingStageUpgrades.get(concept));
             int nextStage = pendingStageUpgrades.remove(concept) + 1;
-            com.holybuckets.foundation.structure.StructureManager
-                .structureUpgraded(concept.getStructureConceptId(), nextStage);
             setNextUpgradeTrigger(concept, nextStage);
 
             //check unqiue stage

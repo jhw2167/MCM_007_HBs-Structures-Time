@@ -4,6 +4,8 @@ import com.holybuckets.foundation.HBUtil;
 import com.holybuckets.foundation.model.ManagedChunk;
 import com.holybuckets.foundation.model.ManagedChunkUtility;
 import com.holybuckets.structures.LoggerProject;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
@@ -50,33 +52,49 @@ public class ChunkRegenerator {
 
     private static final String CLASS_ID = "012";
 
-    private static final int DECORATION_PADDING_CHUNKS = 3;
+    public static final int REGION_RADIUS = 8;
+
+    private static final Map<ChunkPos, ChunkAccess> NEIGHBOR_CHUNKS = new ConcurrentHashMap<>();
 
     public static boolean resetTerrain(ProtoChunk protoChunk, ServerLevel level, Map<Structure, StructureStart> starts) {
         if (protoChunk == null) return false;
 
         ChunkGenerator generator = level.getChunkSource().getGenerator();
         RandomState randomState = level.getChunkSource().randomState();
+        ChunkPos pos = protoChunk.getPos();
 
         applyStarts(protoChunk, starts);
-        WorldGenRegion region = new WorldGenRegion(level, List.of(protoChunk), ChunkStatus.NOISE, 0);
+        List<ChunkAccess> regionChunks = buildRegionChunks(level, pos, REGION_RADIUS, protoChunk);
+        WorldGenRegion region = new WorldGenRegion(level, regionChunks, ChunkStatus.NOISE, 0);
         StructureManager structureManager = level.structureManager().forWorldGenRegion(region);
 
         protoChunk.setStatus(ChunkStatus.STRUCTURE_REFERENCES);
 
-        CompletableFuture<ChunkAccess> biomesFuture = generator.createBiomes(
-            level.getServer(), randomState, Blender.empty(), structureManager, protoChunk);
-        level.getServer().managedBlock(biomesFuture::isDone);
-        biomesFuture.join();
+        try {
+            CompletableFuture<ChunkAccess> biomesFuture = generator.createBiomes(
+                level.getServer(), randomState, Blender.empty(), structureManager, protoChunk);
+            level.getServer().managedBlock(biomesFuture::isDone);
+            biomesFuture.join();
+        } catch (Exception e) {
+            logRegenFailure("biomes", pos, e);
+        }
         protoChunk.setStatus(ChunkStatus.BIOMES);
 
-        CompletableFuture<ChunkAccess> noiseFuture = generator.fillFromNoise(
-            level.getServer(), Blender.empty(), randomState, structureManager, protoChunk);
-        level.getServer().managedBlock(noiseFuture::isDone);
-        noiseFuture.join();
+        try {
+            CompletableFuture<ChunkAccess> noiseFuture = generator.fillFromNoise(
+                level.getServer(), Blender.empty(), randomState, structureManager, protoChunk);
+            level.getServer().managedBlock(noiseFuture::isDone);
+            noiseFuture.join();
+        } catch (Exception e) {
+            logRegenFailure("noise", pos, e);
+        }
         protoChunk.setStatus(ChunkStatus.NOISE);
 
-        generator.buildSurface(region, structureManager, randomState, protoChunk);
+        try {
+            generator.buildSurface(region, structureManager, randomState, protoChunk);
+        } catch (Exception e) {
+            logRegenFailure("surface", pos, e);
+        }
         protoChunk.setStatus(ChunkStatus.CARVERS);
 
         return true;
@@ -86,6 +104,41 @@ public class ChunkRegenerator {
         proto.setAllStarts(starts);
         long self = proto.getPos().toLong();
         starts.keySet().forEach(s -> proto.addReferenceForStructure(s, self));
+    }
+
+    private static List<ChunkAccess> buildRegionChunks(ServerLevel level, ChunkPos center, int radius, ProtoChunk centerChunk) {
+        int side = radius * 2 + 1;
+        List<ChunkAccess> chunks = new ArrayList<>(side * side);
+        for (int z = center.z - radius; z <= center.z + radius; z++) {
+            for (int x = center.x - radius; x <= center.x + radius; x++) {
+                if (x == center.x && z == center.z) chunks.add(centerChunk);
+                else chunks.add(getNeighborChunk(level, new ChunkPos(x, z)));
+            }
+        }
+        return chunks;
+    }
+
+    private static ChunkAccess getNeighborChunk(ServerLevel level, ChunkPos pos) {
+        return NEIGHBOR_CHUNKS.computeIfAbsent(pos, p -> {
+            LevelChunk live = level.getChunkSource().getChunkNow(p.x, p.z);
+            if (live != null) return new ReadOnlyChunk(live);
+            return createPseudoChunk(level, p);
+        });
+    }
+
+    private static ProtoChunk createPseudoChunk(ServerLevel level, ChunkPos pos) {
+        Registry<Biome> biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
+        ProtoChunk pseudo = new ProtoChunk(pos, UpgradeData.EMPTY, level, biomeRegistry, null);
+        Heightmap.primeHeightmaps(pseudo, EnumSet.allOf(Heightmap.Types.class));
+        pseudo.setStatus(ChunkStatus.FEATURES);
+        return pseudo;
+    }
+
+    private static void logRegenFailure(String step, ChunkPos pos, Exception e) {
+        Throwable root = e;
+        while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+        LoggerProject.logWarning(CLASS_ID + "040", "Structure regeneration " + step + " failed at chunk " + pos
+            + ", continuing: " + root.getClass().getSimpleName() + ": " + root.getMessage());
     }
 
     public static boolean applyDecorationBatch(ServerLevel level, List<ChunkPos> chunksToDecorate,
@@ -104,7 +157,7 @@ public class ChunkRegenerator {
             maxZ = Math.max(maxZ, cp.z);
         }
 
-        int side = Math.max(maxX - minX, maxZ - minZ) + 1 + 2 * DECORATION_PADDING_CHUNKS;
+        int side = Math.max(maxX - minX, maxZ - minZ) + 1 + 2 * REGION_RADIUS;
         if (side % 2 == 0) side++;
         int half = side / 2;
         int centerX = Math.floorDiv(minX + maxX, 2);
@@ -115,7 +168,7 @@ public class ChunkRegenerator {
             for (int x = centerX - half; x <= centerX + half; x++) {
                 ChunkPos cp = new ChunkPos(x, z);
                 ProtoChunk proto = decorateSet.contains(cp) ? CHUNK_CACHE.get(cp) : null;
-                regionChunks.add(proto != null ? proto : createPaddingChunk(level, cp));
+                regionChunks.add(proto != null ? proto : getNeighborChunk(level, cp));
             }
         }
 
@@ -132,32 +185,41 @@ public class ChunkRegenerator {
         }
 
         for (ProtoChunk proto : decorating) {
-            generator.applyBiomeDecoration(region, proto, structureManager);
+            try {
+                generator.applyBiomeDecoration(region, proto, structureManager);
+            } catch (Exception e) {
+                logRegenFailure("decoration", proto.getPos(), e);
+            }
         }
 
         return true;
     }
 
-    private static ProtoChunk createPaddingChunk(ServerLevel level, ChunkPos pos) {
-        Registry<Biome> biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
-        LevelChunk live = level.getChunkSource().getChunkNow(pos.x, pos.z);
+    private static class ReadOnlyChunk extends ImposterProtoChunk {
 
-        ProtoChunk padding;
-        if (live == null) {
-            padding = new ProtoChunk(pos, UpgradeData.EMPTY, level, biomeRegistry, null);
-        } else {
-            LevelChunkSection[] source = live.getSections();
-            LevelChunkSection[] copy = new LevelChunkSection[source.length];
-            for (int i = 0; i < source.length; i++) {
-                copy[i] = new LevelChunkSection(source[i].getStates().copy(), source[i].getBiomes());
-            }
-            padding = new ProtoChunk(pos, UpgradeData.EMPTY, copy, new ProtoChunkTicks<>(), new ProtoChunkTicks<>(),
-                level, biomeRegistry, null);
+        ReadOnlyChunk(LevelChunk wrapped) {
+            super(wrapped, false);
         }
 
-        Heightmap.primeHeightmaps(padding, EnumSet.allOf(Heightmap.Types.class));
-        padding.setStatus(ChunkStatus.FEATURES);
-        return padding;
+        @Override
+        public StructureStart getStartForStructure(Structure structure) {
+            return null;
+        }
+
+        @Override
+        public Map<Structure, StructureStart> getAllStarts() {
+            return Collections.emptyMap();
+        }
+
+        @Override
+        public LongSet getReferencesForStructure(Structure structure) {
+            return new LongOpenHashSet();
+        }
+
+        @Override
+        public Map<Structure, LongSet> getAllReferences() {
+            return Collections.emptyMap();
+        }
     }
 
     public static boolean regenerateChunk(ProtoChunk chunk, ServerLevel level, ChunkPos pos) {
@@ -184,6 +246,7 @@ public class ChunkRegenerator {
 
     public static void clearCache(Set<ChunkPos> toClear) {
         CHUNK_CACHE.keySet().removeAll(toClear);
+        NEIGHBOR_CHUNKS.clear();
     }
 
     public static void copyChunk(ServerLevel level, ChunkPos pos, BoundingBox area,
